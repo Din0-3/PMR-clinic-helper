@@ -125,7 +125,7 @@
     <div id="codeList" class="list"></div>
     <div id="peBox" class="pe"></div>
     <div class="backup icd-backup">
-      PE 模版備份：<button class="link-btn" id="peExportBtn">匯出</button><button class="link-btn" id="peImportBtn">匯入</button>
+      PE 模版備份：<button class="link-btn" id="peExportBtn">匯出</button><button class="link-btn" id="peImportBtn" title="把檔案裡的模版加進來，不動現有模版">匯入（合併）</button><button class="link-btn" id="peOverwriteBtn" title="檔案裡有的部位，整個換成檔案內容">匯入（覆蓋）</button>
       <input type="file" id="peImportFile" accept=".json,application/json" style="display:none">
     </div>
   </div>
@@ -547,30 +547,55 @@ $('peExportBtn').addEventListener('click', () => {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
-$('peImportBtn').addEventListener('click', () => $('peImportFile').click());
+let peImportMode = 'merge';
+$('peImportBtn').addEventListener('click', () => { peImportMode = 'merge'; $('peImportFile').click(); });
+$('peOverwriteBtn').addEventListener('click', () => { peImportMode = 'overwrite'; $('peImportFile').click(); });
+
+// 讀檔並整理成 { part: [ {id,title,text}, ... ] }，格式不對就丟錯
+function peParseFile(txt) {
+  const d = JSON.parse(txt);
+  if (!d || typeof d.parts !== 'object' || Array.isArray(d.parts)) throw 0;
+  const parts = {};
+  Object.entries(d.parts).forEach(([part, list]) => {
+    if (!Array.isArray(list)) return;
+    parts[part] = list
+      .filter(t => t && typeof t.text === 'string')
+      .map(t => ({ id: String(t.id || newId()), title: String(t.title || '未命名模版'), text: t.text }));
+  });
+  if (!Object.keys(parts).length) throw 0;
+  return parts;
+}
+
 $('peImportFile').addEventListener('change', e => {
   const f = e.target.files[0];
   if (!f) return;
+  const mode = peImportMode;
   f.text().then(txt => {
-    try {
-      const d = JSON.parse(txt);
-      if (!d || typeof d.parts !== 'object') throw 0;
+    let parts;
+    try { parts = peParseFile(txt); } catch (err) { toast('檔案格式不對'); e.target.value = ''; return; }
+
+    if (mode === 'overwrite') {
+      const n = Object.values(parts).reduce((a, l) => a + l.length, 0);
+      const names = Object.keys(parts).join(', ');
+      if (!confirm(`覆蓋匯入：以下部位的現有模版會整個被檔案內容取代（共 ${n} 個模版）：\n${names}\n\n檔案裡沒有的部位不受影響。此動作無法復原，建議先「匯出」備份。\n\n確定要覆蓋嗎？`)) { e.target.value = ''; return; }
+      Object.entries(parts).forEach(([part, list]) => { pe.parts[part] = list; });
+      peEditing = null;
+      savePE(); renderPE();
+      toast(`已覆蓋 ${Object.keys(parts).length} 個部位`);
+    } else {
       let added = 0;
-      Object.entries(d.parts).forEach(([part, list]) => {
-        if (!Array.isArray(list)) return;
+      Object.entries(parts).forEach(([part, list]) => {
         const cur = pe.parts[part] = pe.parts[part] || [];
         list.forEach(t => {
-          if (!t || typeof t.text !== 'string') return;
-          const title = String(t.title || '未命名模版');
           // 已有相同 id，或標題＋內容完全相同 → 略過
-          if (cur.some(x => x.id === t.id || (x.title === title && x.text === t.text))) return;
-          cur.push({ id: t.id || newId(), title, text: t.text });
+          if (cur.some(x => x.id === t.id || (x.title === t.title && x.text === t.text))) return;
+          cur.push(t);
           added++;
         });
       });
       savePE(); renderPE();
       toast(added ? `已匯入 ${added} 個模版` : '沒有新的模版');
-    } catch (err) { toast('檔案格式不對'); }
+    }
     e.target.value = '';
   });
 });
